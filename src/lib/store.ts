@@ -19,7 +19,7 @@ import {
   TEMPLATE_PATH,
   type UserConfig,
 } from "./repo"
-import { EMPTY_FRONTMATTER, TEMPLATE_BODY } from "./template"
+import { EMPTY_FRONTMATTER, TEMPLATE_BODY, clarificationBody } from "./template"
 import { fetchLatestRelease, type UpdateInfo } from "./update"
 import { applyTuiMode, applyFontScale } from "./theme"
 
@@ -475,7 +475,13 @@ export const useStore = create<State>()((set, get) => ({
       // Загрузить вложения ВСЕГДА — даже для .tmp-черновиков (number=""),
       // иначе картинки в черновиках теряются после перезапуска.
       await loadAttachmentsFor(f.number, f.id)
-      set({ view: "editor", editing: { number: f.number, fileId: f.id, mode: "view" } })
+      // Несинхронизированный файл (черновик, уточнение в работе) открывается
+      // сразу в редактировании — возврат по вкладкам не переводит его
+      // в «только чтение». Синхронизированный — в просмотр.
+      set({
+        view: "editor",
+        editing: { number: f.number, fileId: f.id, mode: f.dirty ? "edit" : "view" },
+      })
     }
   },
   closeEditor: () => set({ view: "workspace", editing: { number: null, fileId: null, mode: "view" } }),
@@ -608,7 +614,11 @@ export const useStore = create<State>()((set, get) => ({
     const author = formatAuthor(profile.name, profile.email) || ""
     const file: Localization = {
       id, number: parent.number, fileName: `localization-${idx}.md`, parentId: parent.id,
-      frontmatter: { ...parent.frontmatter, author }, body: tpl.body, attachments: [],
+      frontmatter: { ...parent.frontmatter, author },
+      // Шаги воспроизведения копируем из уточняемой локализации;
+      // остальные разделы — пустой шаблон.
+      body: clarificationBody(parent.body, tpl.body),
+      attachments: [],
       createdAt: Date.now(), updatedAt: Date.now(), dirty: true, synced: false,
     }
     set((s) => ({

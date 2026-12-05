@@ -5,8 +5,10 @@
 //
 // Мышь: клик — выбор, повторный клик по выбранной строке или двойной —
 // открыть. Tab обходит элементы управления (вкладки, фильтр, строки списка).
-// Шторка предпросмотра справа рендерит Markdown активной записи
-// (кнопка или клавиша v), следует за выбором.
+// Шторка предпросмотра справа рендерит Markdown записи
+// (кнопка или клавиша v), следует за выбором; для папки с уточнениями
+// есть вкладки файлов (localization.md / localization-2.md / …), Enter
+// открывает просматриваемый файл в редакторе.
 
 import * as React from "react"
 import { useStore, selectFolders, loadAttachments } from "@/lib/store"
@@ -107,6 +109,8 @@ export function TuiView() {
   const [searchMode, setSearchMode] = React.useState(false)
   const [sel, setSel] = React.useState(0)
   const [previewOpen, setPreviewOpen] = React.useState(false)
+  // Какой файл папки показывать в предпросмотре (localization.md, localization-2.md, …).
+  const [previewFileId, setPreviewFileId] = React.useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = React.useState<{ id: string; name: string } | null>(null)
   // Сортировка списка по колонкам (как в GUI-таблице). По умолчанию —
   // номер по убыванию (большие SPAS сверху).
@@ -397,15 +401,39 @@ export function TuiView() {
   const activeItem = items[sel] ?? null
   const activeFile = activeItem ? activeItem.file : null
 
-  // Предпросмотр открыт → грузим вложения активной записи (картинки в теле).
-  React.useEffect(() => {
-    if (!previewOpen || !activeFile) return
-    void loadAttachments(activeFile.number, activeFile.id)
-  }, [previewOpen, activeFile?.id, activeFile?.number])
+  // Файлы папки активной записи: localization.md, localization-2.md, …
+  // (уточнения). Для черновиков папка одна — сам файл.
+  const previewFolderFiles = React.useMemo(() => {
+    const number = activeFile?.number
+    if (!number) return []
+    return files
+      .filter((f) => f.number === number)
+      .sort((a, b) =>
+        a.fileName === "localization.md"
+          ? -1
+          : b.fileName === "localization.md"
+            ? 1
+            : a.fileName.localeCompare(b.fileName)
+      )
+  }, [files, activeFile?.number])
 
   // Файл перезаписан на диске/в store — перечитываем актуальную версию.
-  const activeActual =
-    activeFile ? files.find((f) => f.id === activeFile.id) ?? activeFile : null
+  const previewFile =
+    (previewFileId
+      ? previewFolderFiles.find((f) => f.id === previewFileId) ?? null
+      : null) ??
+    (activeFile ? files.find((f) => f.id === activeFile.id) ?? activeFile : null)
+
+  // Смена выбранной записи — предпросмотр снова с главного файла.
+  React.useEffect(() => {
+    setPreviewFileId(null)
+  }, [activeItem?.key])
+
+  // Предпросмотр открыт → грузим вложения просматриваемого файла (картинки в теле).
+  React.useEffect(() => {
+    if (!previewOpen || !previewFile) return
+    void loadAttachments(previewFile.number, previewFile.id)
+  }, [previewOpen, previewFile?.id, previewFile?.number])
 
   async function handleSync() {
     await sync()
@@ -471,6 +499,9 @@ export function TuiView() {
           return setSel(Math.max(0, items.length - 1))
         case "Enter":
           e.preventDefault()
+          // С открытой шторкой Enter открывает просматриваемый файл —
+          // можно зайти в уточнение (localization-N.md) из предпросмотра.
+          if (previewOpen && previewFile) return void openFile(previewFile.id)
           return openSelected()
         case "n":
           e.preventDefault()
@@ -517,27 +548,28 @@ export function TuiView() {
   })
 
 
-  const preview = activeActual ? (
+  const preview = previewFile ? (
     <div className="flex h-full flex-col overflow-hidden border border-border bg-background">
       <div className="flex items-start justify-between gap-2 border-b border-border px-2 py-1">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold">{activeActual.number || "черновик"}</span>
-            {activeActual.frontmatter.type && (
-              <span className="text-muted-foreground">[{activeActual.frontmatter.type}]</span>
+            <span className="font-semibold">{previewFile.number || "черновик"}</span>
+            <span className="font-mono text-[11px] text-muted-foreground">{previewFile.fileName}</span>
+            {previewFile.frontmatter.type && (
+              <span className="text-muted-foreground">[{previewFile.frontmatter.type}]</span>
             )}
-            {activeActual.frontmatter.environment && (
-              <span className="text-muted-foreground">[{activeActual.frontmatter.environment}]</span>
+            {previewFile.frontmatter.environment && (
+              <span className="text-muted-foreground">[{previewFile.frontmatter.environment}]</span>
             )}
-            {activeActual.dirty && (
+            {previewFile.dirty && (
               <span className="text-amber-600 dark:text-amber-400">● не синхронизировано</span>
             )}
           </div>
           <div className="text-[11px] text-muted-foreground">
-            {activeActual.frontmatter.author || "— без автора —"} · обновлено {fmtDate(activeActual.updatedAt)}
+            {previewFile.frontmatter.author || "— без автора —"} · обновлено {fmtDate(previewFile.updatedAt)}
           </div>
-          {activeActual.frontmatter.product.length > 0 && (
-            <div className="text-[11px]">продукты: {activeActual.frontmatter.product.join(", ")}</div>
+          {previewFile.frontmatter.product.length > 0 && (
+            <div className="text-[11px]">продукты: {previewFile.frontmatter.product.join(", ")}</div>
           )}
         </div>
         <button
@@ -549,10 +581,32 @@ export function TuiView() {
           <X className="size-4" />
         </button>
       </div>
+      {/* Вкладки файлов папки: localization.md + уточнения (localization-2.md, …) */}
+      {previewFolderFiles.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1 border-b border-border px-2 py-1 text-[11px]">
+          <span className="text-muted-foreground">файлы:</span>
+          {previewFolderFiles.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setPreviewFileId(f.id)}
+              title={`${f.fileName} — показать в предпросмотре (Enter откроет в редакторе)`}
+              className={`px-1.5 py-0.5 font-mono ${
+                f.id === previewFile.id
+                  ? "bg-accent font-bold text-accent-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {f.fileName.replace(/\.md$/, "")}
+              {f.dirty && " ●"}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
         <MarkdownView
-          body={activeActual.body}
-          attachments={activeActual.attachments}
+          body={previewFile.body}
+          attachments={previewFile.attachments}
         />
       </div>
     </div>

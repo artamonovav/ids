@@ -86,8 +86,11 @@ export function EditorView() {
 
   const editable = !!activeFile && isEditable(activeFile, editing.mode)
   const numberLocked = !!activeFile && !isTmpFile(activeFile)
-  // Удаление — только несинхронизированный черновик (.tmp не попадает в git).
-  const canDelete = !!activeFile && isTmpFile(activeFile)
+  // Удаление: несинхронизированный черновик (.tmp не попадает в git)
+  // и уточнение (передумали / создано случайно — удаляется вместе с файлом
+  // на диске, попадёт в синхронизацию как удаление).
+  const canDelete =
+    !!activeFile && (isTmpFile(activeFile) || !!activeFile.parentId)
 
   const folderFiles = React.useMemo(
     () => (editing.number ? files.filter((f) => f.number === editing.number) : []),
@@ -124,35 +127,81 @@ export function EditorView() {
   const [missing, setMissing] = React.useState<string[]>([])
   const [deleteOpen, setDeleteOpen] = React.useState(false)
 
+  /** Кэш несохранённых правок по файлам (живёт, пока открыт редактор):
+   *  переключение между вкладками файлов (localization ↔ localization-2)
+   *  не должно терять введённые данные. Очищается при сохранении,
+   *  отмене правок и удалении. */
+  const editsCache = React.useRef(
+    new Map<string, { fm: Frontmatter; body: string; attachments: Attachment[] }>()
+  )
+  const lastFileIdRef = React.useRef<string | null>(null)
+  const currentRef = React.useRef({ fm, body, attachments })
+  currentRef.current = { fm, body, attachments }
+
+  /** Есть ли локальные правки, которых ещё нет в store (иначе кэшировать
+   *  нечего — при возврате состояние перечитается из store, в т.ч.
+   *  свежее после синхронизации). */
+  function hasUnsavedEdits(id: string, cur: { fm: Frontmatter; body: string; attachments: Attachment[] }): boolean {
+    const f = useStore.getState().files.find((x) => x.id === id)
+    if (!f) return false
+    return (
+      JSON.stringify(cur.fm) !== JSON.stringify(f.frontmatter) ||
+      cur.body !== f.body ||
+      JSON.stringify(cur.attachments) !== JSON.stringify(f.attachments)
+    )
+  }
+
   // (Ре)загрузка локального состояния при смене файла.
   React.useEffect(() => {
-    if (!activeFile) return
-    setFm(activeFile.frontmatter)
-    setBody(activeFile.body)
-    setAttachments(activeFile.attachments)
+    // Правки предыдущего файла — в кэш, до подмены локального состояния.
+    const prevId = lastFileIdRef.current
+    if (prevId && prevId !== editing.fileId && hasUnsavedEdits(prevId, currentRef.current)) {
+      editsCache.current.set(prevId, currentRef.current)
+    }
+    lastFileIdRef.current = editing.fileId
+    const file = useStore.getState().files.find((f) => f.id === editing.fileId)
+    if (!file) return
+    const cached = editsCache.current.get(file.id)
+    if (cached) {
+      // Возврат к файлу с несохранёнными правками — восстанавливаем их.
+      setFm(cached.fm)
+      setBody(cached.body)
+      setAttachments(cached.attachments)
+      return
+    }
+    setFm(file.frontmatter)
+    setBody(file.body)
+    setAttachments(file.attachments)
     // Просмотр сохранённой локализации (dirty=false) → frontmatter свёрнут;
     // редактирование черновика (dirty=true) → развёрнут для заполнения полей.
-    setFmOpen(activeFile.dirty ?? false)
+    setFmOpen(file.dirty ?? false)
   }, [editing.fileId])
 
-  // Автосохранение недооформленных черновиков прямо в .tmp-запись
-  // (персистится, переживает перезагрузку; для базы знаний — только явное Сохранить).
+  // Автосохранение недооформленных черновиков (.tmp) и уточнений
+  // (parentId: файл уже на диске, правки персистятся и переживают
+  // перезагрузку; для остальных KB-файлов — только явное Сохранить).
   const saveTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   React.useEffect(() => {
     if (!activeFile) return
     const isTmp = activeFile.fileName.startsWith(".tmp/") || !activeFile.number
-    if (!isTmp) return
+    const isClarification = !!activeFile.parentId
+    if (!isTmp && !isClarification) return
     if (saveTimer.current) clearTimeout(saveTimer.current)
     saveTimer.current = setTimeout(() => {
       const current = useStore.getState().files.find((f) => f.id === activeFile.id)
       if (!current) return
-      // если файл уже перенесён в базу знаний — автосохранение .tmp его не трогает
-      if (!current.fileName.startsWith(".tmp/") && current.number) return
-      const spaceCode = useStore.getState().config.profile.spaceCode || "SPAS"
-      const defaultPrefix = `${spaceCode}-`
-      const num = fm.number.trim()
-      const fileName = num && num !== defaultPrefix ? `.tmp/${num}.md` : current.fileName
-      patchFile(current.id, { frontmatter: fm, body, attachments, fileName })
+      // если .tmp-черновик уже перенесён в базу знаний — автосохранение не трогает
+      if (isTmp && !current.fileName.startsWith(".tmp/") && current.number) return
+      if (isTmp) {
+        const spaceCode = useStore.getState().config.profile.spaceCode || "SPAS"
+        const defaultPrefix = `${spaceCode}-`
+        const num = fm.number.trim()
+        const fileName = num && num !== defaultPrefix ? `.tmp/${num}.md` : current.fileName
+        patchFile(current.id, { frontmatter: fm, body, attachments, fileName })
+      } else {
+        // уточнение: имя файла не меняется (localization-N.md)
+        patchFile(current.id, { frontmatter: fm, body, attachments })
+      }
     }, 2000)
     return () => {
       if (saveTimer.current) clearTimeout(saveTimer.current)
@@ -169,6 +218,7 @@ export function EditorView() {
 
   function cancelEdit() {
     if (!activeFile) return
+    editsCache.current.delete(activeFile.id)
     setFm(activeFile.frontmatter)
     setBody(activeFile.body)
     setAttachments(activeFile.attachments)
@@ -219,7 +269,12 @@ export function EditorView() {
     if (!activeFile) return
     const wasTemp = activeFile.fileName.startsWith(".tmp/")
     const fileName = wasTemp ? "localization.md" : activeFile.fileName
+    const savedId = activeFile.id
     await fileToFolder()
+    // Сохранённое состояние уже в store/на диске — кэш правок не нужен,
+    // иначе повторное открытие показало бы старую версию.
+    editsCache.current.delete(savedId)
+    lastFileIdRef.current = null
     // После сохранения возвращаемся в рабочую область.
     closeEditor()
     toast({
@@ -301,25 +356,32 @@ export function EditorView() {
     toast({ title: "Синхронизировано", description: msg ?? "Нет изменений для отправки" })
   }
 
-  /** Удаление черновика доступно только для несинхронизированных (.tmp):
-   *  сохранённая локализация не удаляется из редактора. */
+  /** Удаление: черновики (.tmp) и уточнения (parentId). Сохранённая
+   *  главная локализация из редактора не удаляется. */
   async function handleDelete() {
     if (!activeFile) return
     const deleted = activeFile
+    editsCache.current.delete(deleted.id)
+    lastFileIdRef.current = null
     setDeleteOpen(false)
     await removeFile(deleted.id)
     closeEditor()
-    toast({ title: "Черновик удалён", description: deleted.fileName })
+    toast({
+      title: deleted.parentId ? "Уточнение удалено" : "Черновик удалён",
+      description: deleted.fileName,
+    })
   }
 
   /** Одинаковый набор кнопок сверху и снизу: Сохранить, Синхронизировать, Удалить.
-   *  Удалить — только у черновика (в .tmp, никогда не синхронизируется).
+   *  Удалить — только у черновика (.tmp) или уточнения.
    *  sync=false — вариант для нижнего ряда: синхронизация дублируется
-   *  кнопкой в футере приложения. */
-  function renderActions(sync = true) {
+   *  кнопкой в футере приложения.
+   *  save=false — нижний ряд после «Исходника документа»: «Сохранить» там
+   *  дублирует кнопку шапки и футера, оставляем только Удалить. */
+  function renderActions(sync = true, save = true) {
     return (
       <>
-        {editable && (
+        {save && editable && (
           <Button size="sm" onClick={handleSaveClick}>
             <Save className="size-4" />
             Сохранить
@@ -365,7 +427,10 @@ export function EditorView() {
       return
     }
     clarify(activeFile.id)
-    toast({ title: "Создано уточнение локализации", description: "Шаблон заполнен из исходного файла." })
+    toast({
+      title: "Создано уточнение локализации",
+      description: "Frontmatter и шаги воспроизведения скопированы из исходной локализации.",
+    })
   }
 
   function copySource() {
@@ -541,22 +606,27 @@ export function EditorView() {
         </Card>
       </Collapsible>
 
-      {/* Нижний набор кнопок — Сохранить и Удалить; синхронизация есть в футере */}
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-3">
-        {renderActions(false)}
-      </div>
+      {/* Нижний набор кнопок — только Удалить (у черновика/уточнения);
+          «Сохранить» есть в шапке карточки и в футере приложения,
+          синхронизация — в футере. */}
+      {canDelete && (
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-3">
+          {renderActions(false, false)}
+        </div>
+      )}
 
-      {/* Диалог удаления черновика */}
+      {/* Диалог удаления черновика/уточнения */}
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2">
               <Trash2 className="size-5 text-destructive" />
-              Удалить черновик?
+              {activeFile?.parentId ? "Удалить уточнение?" : "Удалить черновик?"}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Черновик {activeFile?.fileName} будет удалён без возможности
-              восстановления. После удаления откроется рабочая область.
+              {activeFile?.parentId
+                ? `Уточнение ${activeFile?.fileName} (${activeFile?.number}) будет удалено из базы знаний без возможности восстановления. После удаления откроется рабочая область.`
+                : `Черновик ${activeFile?.fileName} будет удалён без возможности восстановления. После удаления откроется рабочая область.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
