@@ -110,11 +110,11 @@ export function VirtualList<T>({
     ? "relative min-h-0 flex-1 border"
     : "relative min-h-0 flex-1 overflow-hidden rounded-md border"
   const headCls = tui
-    ? "flex shrink-0 items-center gap-2 border-b bg-background px-2 text-[11px] text-muted-foreground"
-    : "flex shrink-0 items-center gap-2 border-b bg-muted px-3 text-xs text-muted-foreground"
+    ? "flex shrink-0 items-center gap-2 border-b bg-background px-2 text-[11px] leading-normal text-muted-foreground"
+    : "flex shrink-0 items-center gap-2 border-b bg-muted px-3 text-xs leading-normal text-muted-foreground"
   const rowCls = tui
-    ? "flex h-7 shrink-0 cursor-pointer items-center gap-2 px-2 hover:bg-accent/50 focus-visible:ring-1 focus-visible:ring-ring outline-none"
-    : "flex h-8 shrink-0 cursor-pointer items-center gap-2 px-3 text-sm hover:bg-accent/50 outline-none"
+    ? "flex h-7 shrink-0 cursor-pointer items-center gap-2 px-2 leading-normal hover:bg-accent/50 focus-visible:ring-1 focus-visible:ring-ring outline-none"
+    : "flex h-8 shrink-0 cursor-pointer items-center gap-2 px-3 text-sm leading-normal hover:bg-accent/50 outline-none"
   const numberCls = tui
     ? "shrink-0 cursor-pointer truncate font-semibold hover:underline"
     : "shrink-0 cursor-pointer truncate font-mono font-semibold hover:underline"
@@ -182,8 +182,11 @@ export function VirtualList<T>({
                   }}
                   className={`${rowCls} ${selected ? (tui ? "bg-accent text-accent-foreground" : "bg-accent/40") : ""}`}
                 >
+                  {/* Ширина колонки номера — из определения колонки (columns[0]),
+                      как в шапке: иначе ширина «по контенту» и колонки строк
+                      расходятся с шапкой (заголовки не над своими ячейками). */}
                   <span
-                    className={numberCls}
+                    className={`${numberCls} ${columns[0]?.cls ?? ""}`}
                     title={numberTitle?.(item)}
                     onClick={(e) => {
                       e.stopPropagation()
